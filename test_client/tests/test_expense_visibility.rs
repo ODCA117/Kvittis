@@ -128,7 +128,7 @@ async fn non_group_expenses_require_payer_or_participant_access() -> anyhow::Res
 }
 
 #[tokio::test]
-async fn group_membership_and_expense_involvement_grant_independent_access() -> anyhow::Result<()> {
+async fn group_membership_and_expense_involvement_grant_access() -> anyhow::Result<()> {
     let client = test_client()?;
     let owner = register_user(&client).await?;
     let member = register_user(&client).await?;
@@ -139,6 +139,7 @@ async fn group_membership_and_expense_involvement_grant_independent_access() -> 
     let outsider_id = outsider.get_user().await?.user.id;
     let group = owner.create_group("Expense visibility").await?;
     owner.add_user_to_group(group.id, member_id).await?;
+    owner.add_user_to_group(group.id, outsider_id).await?;
 
     let outsider_pays = owner
         .create_expense(outsider_id, vec![member_id], 100, None, Some(group.id))
@@ -165,12 +166,14 @@ async fn group_membership_and_expense_involvement_grant_independent_access() -> 
     assert_eq!(member.list_expenses_for_group(group.id).await?.len(), 4);
     assert!(stranger.list_expenses_for_group(group.id).await?.is_empty());
     let visible = outsider.list_expenses_for_group(group.id).await?;
-    assert_eq!(visible.len(), 2);
+    assert_eq!(visible.len(), 4);
     assert!(visible.iter().any(|e| e.id == outsider_pays.id));
     assert!(visible.iter().any(|e| e.id == outsider_participates.id));
     let visible_for_owner = outsider.list_expenses_for_user(owner_id).await?;
-    assert_eq!(visible_for_owner.len(), 1);
-    assert_eq!(visible_for_owner[0].id, outsider_participates.id);
+    assert_eq!(visible_for_owner.len(), 3);
+    assert!(visible_for_owner
+        .iter()
+        .any(|e| e.id == outsider_participates.id));
     assert!(outsider
         .list_expenses_for_group(GroupId::nil())
         .await?
@@ -178,7 +181,7 @@ async fn group_membership_and_expense_involvement_grant_independent_access() -> 
 
     for action in ["get", "delete"] {
         assert_error(
-            &outsider,
+            &stranger,
             "/api/expense",
             json!({"action": action, "id": private.id}),
             StatusCode::NOT_FOUND,
@@ -188,7 +191,7 @@ async fn group_membership_and_expense_involvement_grant_independent_access() -> 
     }
     for group_id in [group.id, GroupId::nil()] {
         assert_error(
-            &outsider,
+            &stranger,
             "/api/expense",
             json!({
                 "action": "create", "payer": outsider_id, "participants": [outsider_id],
@@ -203,7 +206,7 @@ async fn group_membership_and_expense_involvement_grant_independent_access() -> 
     assert!(!member.get_group_balances(group.id).await?.is_empty());
     for group_id in [group.id, GroupId::nil()] {
         assert_error(
-            &outsider,
+            &stranger,
             "/api/balance",
             json!({"action": "group", "group_id": group_id}),
             StatusCode::NOT_FOUND,

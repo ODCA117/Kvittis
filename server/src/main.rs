@@ -6,6 +6,9 @@ mod logger;
 mod state;
 mod types;
 
+#[cfg(test)]
+mod expense_validation_tests;
+
 use crate::db::db_sqlite::SqliteStore;
 use crate::state::AppState;
 use crate::{api::unauthorized_user_handler, db::db_file::FileStore};

@@ -28,7 +28,7 @@ use crate::account_session::AccountSession;
 use crate::api::Claims;
 use crate::db::FriendRequestRow;
 use crate::db::{ExpenseRow, GroupRow, Store, UserRow};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use common::{
     Expense, Group, GroupId, NewUser, User, UserId,
@@ -38,10 +38,14 @@ use common::{
     },
 };
 
+#[cfg(not(test))]
 static KEYS: LazyLock<Keys> = LazyLock::new(|| {
     let secret = std::env::var("JWT_SECRET").expect("JWT_SECRET must be set");
     Keys::new(secret.as_bytes())
 });
+
+#[cfg(test)]
+static KEYS: LazyLock<Keys> = LazyLock::new(|| Keys::new(b"test-only-secret"));
 
 struct Keys {
     encoding: EncodingKey,
@@ -62,6 +66,7 @@ pub enum AccessError {
     ExpenseNotFound,
     GroupNotFound,
     Forbidden,
+    InvalidExpense(&'static str),
 }
 
 impl std::fmt::Display for AccessError {
@@ -70,6 +75,7 @@ impl std::fmt::Display for AccessError {
             Self::ExpenseNotFound => "Expense not found",
             Self::GroupNotFound => "Group not found",
             Self::Forbidden => "Not allowed",
+            Self::InvalidExpense(message) => message,
         })
     }
 }
@@ -397,6 +403,33 @@ impl AppState {
             }
         } else if expense_req.payer != user && !expense_req.participants.contains(&user) {
             return Err(AccessError::Forbidden.into());
+        }
+        if expense_req.amount <= 0 {
+            return Err(AccessError::InvalidExpense("Expense amount must be positive").into());
+        }
+        let mut participants = HashSet::new();
+        if expense_req
+            .participants
+            .iter()
+            .any(|participant| !participants.insert(participant))
+        {
+            return Err(AccessError::InvalidExpense("Duplicate expense participant").into());
+        }
+        for id in std::iter::once(&expense_req.payer).chain(expense_req.participants.iter()) {
+            if guard.store.get_user_by_id(*id).await?.is_none() {
+                return Err(AccessError::InvalidExpense("Expense user not found").into());
+            }
+            if let Some(group_id) = expense_req.group_id
+                && guard
+                    .store
+                    .get_group_for_user(*id, group_id)
+                    .await?
+                    .is_none()
+            {
+                return Err(
+                    AccessError::InvalidExpense("Expense user is not a group member").into(),
+                );
+            }
         }
         let expense = Expense {
             id: Uuid::new_v4(),

@@ -34,6 +34,7 @@ pub fn json_state_error<T: Serialize>(
         let status = match access_error {
             AccessError::ExpenseNotFound | AccessError::GroupNotFound => StatusCode::NOT_FOUND,
             AccessError::Forbidden => StatusCode::FORBIDDEN,
+            AccessError::InvalidExpense(_) => StatusCode::BAD_REQUEST,
         };
         json_error(status, &access_error.to_string())
     } else {
