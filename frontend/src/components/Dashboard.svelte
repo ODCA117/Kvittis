@@ -1,6 +1,7 @@
 <script>
+    import { onDestroy } from 'svelte';
     import { token, currentUser, allUsers, balances, expenses, groups, isLoading } from '../lib/stores.js';
-    import { createExpense, listUsers, getUserBalances, listExpensesForUser, listGroups, isError, centsToDollars, formatDate } from '../lib/api.js';
+    import { createExpense, getGroup, getUserBalances, listExpensesForUser, isError } from '../lib/api.js';
     import UserInfo from './UserInfo.svelte';
     import NetBalance from './NetBalance.svelte';
     import BalancesTable from './BalancesTable.svelte';
@@ -14,40 +15,91 @@
     let expenseParticipants = '';
     let expensePayer = '';
     let expenseGroup = '';
+    let groupParticipants = [];
+    let groupMembers = [];
+    let loadedGroupId = '';
+    let loadedToken = null;
+    let loadedUserId = null;
+    let loadingMembers = false;
+    let membersError = '';
+    let memberRequest = 0;
+    let submittingExpense = false;
+    let successTimer;
+    let alive = true;
 
     let expenseError = '';
     let expenseSuccess = '';
 
-    // Store values for groups
-    let groupsValue;
-    groups.subscribe(g => groupsValue = g);
-
-    // Store values
-    let tokenValue;
-    token.subscribe(t => tokenValue = t);
-
-    let currentUserValue;
-    currentUser.subscribe(u => currentUserValue = u);
-
-    let allUsersValue;
-    allUsers.subscribe(u => allUsersValue = u);
+    $: groupReady = !!expenseGroup && loadedGroupId === expenseGroup &&
+        loadedToken === $token && loadedUserId === $currentUser?.id;
 
     // Populate payer select options
-    $: payerOptions = Array.from(allUsersValue?.entries() || [])
+    $: payerOptions = (expenseGroup
+        ? groupMembers.map(id => [id, $allUsers.get(id) || id])
+        : Array.from($allUsers.entries()))
         .sort((a, b) => a[1].localeCompare(b[1]))
         .map(([id, username]) => ({
             value: id,
-            label: `${username}${id === currentUserValue?.id ? ' (You)' : ''}`
+            label: `${username}${id === $currentUser?.id ? ' (You)' : ''}`
         }));
 
     // Helper to get username
     function getUsername(id) {
-        if (currentUserValue?.id === id) return 'You';
-        return allUsersValue?.get(id) || id;
+        if ($currentUser?.id === id) return 'You';
+        return $allUsers.get(id) || id;
     }
+
+    async function loadGroupMembers(groupId) {
+        const request = ++memberRequest;
+        const authToken = $token;
+        const userId = $currentUser?.id;
+        groupMembers = [];
+        groupParticipants = [];
+        loadedGroupId = '';
+        loadedToken = null;
+        loadedUserId = null;
+        expensePayer = '';
+        membersError = '';
+        expenseError = '';
+        loadingMembers = !!groupId;
+        if (!groupId) return;
+
+        try {
+            const result = await getGroup(groupId, authToken);
+            if (request !== memberRequest) return;
+            if (authToken !== $token || userId !== $currentUser?.id) {
+                membersError = 'Session changed. Please retry.';
+                return;
+            }
+            if (isError(result) || result?.error) {
+                membersError = result.message || result.error;
+            } else if (result?.id !== groupId || !Array.isArray(result.members) ||
+                !result.members.every(member => Array.isArray(member) && typeof member[0] === 'string' && member[0]) ||
+                new Set(result.members.map(member => member[0])).size !== result.members.length ||
+                !result.members.some(member => member[0] === userId)) {
+                membersError = 'Invalid group membership response';
+            } else {
+                groupMembers = result.members.map(member => member[0]);
+                loadedGroupId = groupId;
+                loadedToken = authToken;
+                loadedUserId = userId;
+            }
+        } catch (e) {
+            if (request === memberRequest) membersError = 'Network error';
+        } finally {
+            if (request === memberRequest) loadingMembers = false;
+        }
+    }
+
+    onDestroy(() => {
+        alive = false;
+        memberRequest++;
+        clearTimeout(successTimer);
+    });
 
     async function handleExpenseSubmit(e) {
         e.preventDefault();
+        if (submittingExpense) return;
         expenseError = '';
         expenseSuccess = '';
 
@@ -55,30 +107,39 @@
         const payerId = expensePayer || '';
         const description = expenseDescription || null;
 
-        const participantNames = (expenseParticipants || '')
-            .split(',')
-            .map(s => s.trim())
-            .filter(s => s.length > 0);
+        const participants = expenseGroup ? [...groupParticipants] : [];
 
-        const participants = [];
+        if (expenseGroup) {
+            if (loadingMembers || !groupReady ||
+                !groupMembers.includes(payerId) ||
+                participants.some(id => !groupMembers.includes(id))) {
+                expenseError = 'Please load valid group members and select a group payer';
+                return;
+            }
+        } else {
+            const participantNames = (expenseParticipants || '')
+                .split(',')
+                .map(s => s.trim())
+                .filter(s => s.length > 0);
 
-        for (const name of participantNames) {
-            let userId = null;
-            if (currentUserValue?.username === name || currentUserValue?.username.toLowerCase() === name.toLowerCase()) {
-                userId = currentUserValue.id;
-            } else {
-                for (const [id, uname] of allUsersValue || []) {
-                    if (uname === name || uname.toLowerCase() === name.toLowerCase()) {
-                        userId = id;
-                        break;
+            for (const name of participantNames) {
+                let userId = null;
+                if ($currentUser?.username === name || $currentUser?.username.toLowerCase() === name.toLowerCase()) {
+                    userId = $currentUser.id;
+                } else {
+                    for (const [id, uname] of $allUsers || []) {
+                        if (uname === name || uname.toLowerCase() === name.toLowerCase()) {
+                            userId = id;
+                            break;
+                        }
                     }
                 }
-            }
-            if (userId) {
-                participants.push(userId);
-            } else {
-                expenseError = `User "${name}" not found`;
-                return;
+                if (userId) {
+                    participants.push(userId);
+                } else {
+                    expenseError = `User "${name}" not found`;
+                    return;
+                }
             }
         }
 
@@ -91,6 +152,9 @@
             participants.push(payerId);
         }
 
+        const authToken = $token;
+        const userId = $currentUser.id;
+        submittingExpense = true;
         isLoading.set(true);
         try {
             const result = await createExpense({
@@ -99,23 +163,27 @@
                 amount: amountCents,
                 description,
                 group_id: expenseGroup || null
-            }, tokenValue);
+            }, authToken);
 
+            if (!alive || authToken !== $token || userId !== $currentUser?.id) return;
             if (isError(result)) {
                 expenseError = result.message;
             } else {
                 expenseAmount = '';
                 expenseDescription = '';
                 expenseParticipants = '';
+                groupParticipants = [];
                 expenseSuccess = 'Expense added successfully!';
 
                 // Reload data
-                const balancesResult = await getUserBalances(currentUserValue.id, tokenValue);
+                const balancesResult = await getUserBalances(userId, authToken);
+                if (!alive || authToken !== $token || userId !== $currentUser?.id) return;
                 if (!isError(balancesResult)) {
                     balances.set(balancesResult);
                 }
 
-                const expensesResult = await listExpensesForUser(currentUserValue.id, tokenValue);
+                const expensesResult = await listExpensesForUser(userId, authToken);
+                if (!alive || authToken !== $token || userId !== $currentUser?.id) return;
                 if (!isError(expensesResult)) {
                     expenses.set(expensesResult.sort((a, b) => {
                         const dateA = new Date(a.created_at || a.timestamp_ms);
@@ -124,11 +192,13 @@
                     }));
                 }
 
-                setTimeout(() => expenseSuccess = '', 3000);
+                clearTimeout(successTimer);
+                successTimer = setTimeout(() => expenseSuccess = '', 3000);
             }
         } catch (e) {
-            expenseError = 'Network error';
+            if (alive && authToken === $token && userId === $currentUser?.id) expenseError = 'Network error';
         } finally {
+            submittingExpense = false;
             isLoading.set(false);
         }
     }
@@ -136,7 +206,7 @@
 
 <div class="dashboard">
     <div class="dashboard-layout">
-        <UserInfo user={currentUserValue} onLogout={onLogout} />
+        <UserInfo user={$currentUser} onLogout={onLogout} />
         <NetBalance balance={$balances} />
     </div>
 
@@ -158,7 +228,7 @@
                 </div>
                 <div class="form-group">
                     <label for="expense-payer">Payer</label>
-                    <select id="expense-payer" bind:value={expensePayer} required>
+                    <select id="expense-payer" bind:value={expensePayer} disabled={submittingExpense || (expenseGroup && !groupReady)} required>
                         <option value="">Select payer...</option>
                         {#each payerOptions as option}
                             <option value={option.value}>{option.label}</option>
@@ -176,25 +246,47 @@
                 >
             </div>
             <div class="form-group">
-                <label for="expense-participants">Participants (comma separated usernames)</label>
-                <input
-                    type="text"
-                    id="expense-participants"
-                    bind:value={expenseParticipants}
-                    placeholder="alice,bob,charlie"
-                    required
-                >
-            </div>
-            <div class="form-group">
                 <label for="expense-group">Group (optional)</label>
-                <select id="expense-group" bind:value={expenseGroup}>
+                <select id="expense-group" bind:value={expenseGroup} on:change={(event) => loadGroupMembers(event.currentTarget.value)} disabled={submittingExpense}>
                     <option value="">No group</option>
-                    {#each groupsValue as group}
+                    {#each $groups as group}
                         <option value={group.id}>{group.name}</option>
                     {/each}
                 </select>
             </div>
-            <button type="submit" class="btn btn-primary">Add Expense</button>
+            {#if expenseGroup}
+                {#if loadingMembers}
+                    <p role="status">Loading group members...</p>
+                {:else if membersError || !groupReady}
+                    <div role="alert">
+                        <p class="error-message">Could not load group members: {membersError || 'Session changed. Please retry.'}</p>
+                        <button type="button" class="btn btn-secondary" on:click={() => loadGroupMembers(expenseGroup)}>Retry</button>
+                    </div>
+                {:else}
+                    <fieldset disabled={submittingExpense}>
+                        <legend>Participants</legend>
+                        <p>Select at least one participant. The payer is included automatically.</p>
+                        {#each groupMembers as id}
+                            <label class="member-option">
+                                <input type="checkbox" value={id} bind:group={groupParticipants}>
+                                {getUsername(id)}
+                            </label>
+                        {/each}
+                    </fieldset>
+                {/if}
+            {:else}
+                <div class="form-group">
+                    <label for="expense-participants">Participants (comma separated usernames)</label>
+                    <input
+                        type="text"
+                        id="expense-participants"
+                        bind:value={expenseParticipants}
+                        placeholder="alice,bob,charlie"
+                        required
+                    >
+                </div>
+            {/if}
+            <button type="submit" class="btn btn-primary" disabled={submittingExpense || (expenseGroup && (!groupReady || !groupMembers.includes(expensePayer) || groupParticipants.length === 0))}>Add Expense</button>
         </form>
         {#if expenseError}
             <p class="error-message">{expenseError}</p>
@@ -206,3 +298,10 @@
 
     <ExpensesTable expenses={$expenses} getUsername={getUsername} />
 </div>
+
+<style>
+    .member-option {
+        display: block;
+        margin: 0.5rem 0;
+    }
+</style>
