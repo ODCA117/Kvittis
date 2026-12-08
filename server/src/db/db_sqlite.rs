@@ -663,6 +663,7 @@ impl Store for SqliteStore {
 
     // --- Expenses ---
     async fn create_expense(&self, expense: ExpenseRow) -> Result<ExpenseRow> {
+        let mut transaction = self.pool.begin().await?;
         // Insert the expense in the expenses table.
         print_sql_result(
             sqlx::query(
@@ -677,7 +678,7 @@ impl Store for SqliteStore {
             .bind(&expense.description)
             .bind(expense.group_id)
             .bind(expense.created_at)
-            .execute(&self.pool)
+            .execute(&mut *transaction)
             .await,
         )?;
 
@@ -692,11 +693,12 @@ impl Store for SqliteStore {
                 )
                 .bind(expense.id)
                 .bind(participant)
-                .execute(&self.pool)
+                .execute(&mut *transaction)
                 .await,
             )?;
         }
 
+        transaction.commit().await?;
         Ok(expense)
     }
 
@@ -873,4 +875,32 @@ fn _build_user_from_row(row: SqliteRow) -> Result<UserRow> {
         updated_at,
         deleted_at,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn duplicate_participant_does_not_leave_an_expense() {
+        let store = SqliteStore::connect(":memory:").await.unwrap();
+        let user = Uuid::new_v4();
+        store
+            .create_user(UserRow::new(
+                user,
+                "payer".into(),
+                "payer@example.com".into(),
+                "hash".into(),
+                0,
+                0,
+                None,
+            ))
+            .await
+            .unwrap();
+        let expense = ExpenseRow::new(Uuid::new_v4(), user, vec![user, user], 100, None, None, 0);
+
+        assert!(store.create_expense(expense.clone()).await.is_err());
+        assert!(store.get_expense(expense.id).await.unwrap().is_none());
+        assert!(store.list_expenses_for_user(user).await.unwrap().is_empty());
+    }
 }

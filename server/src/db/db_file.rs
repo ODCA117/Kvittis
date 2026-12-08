@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::debug;
 use uuid::Uuid;
@@ -16,7 +17,7 @@ use crate::db::{
 /// ===============================
 /// File-backed persistent state
 /// ===============================
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct FileState {
     users: BTreeMap<UserId, UserRow>,
     groups: BTreeMap<GroupId, GroupRow>,
@@ -28,7 +29,7 @@ struct FileState {
 /// ===============================
 pub struct FileStore {
     path: PathBuf,
-    state: RwLock<FileState>,
+    state: Arc<RwLock<FileState>>,
 }
 
 impl FileStore {
@@ -46,26 +47,29 @@ impl FileStore {
 
         Ok(Self {
             path,
-            state: RwLock::new(state),
+            state: Arc::new(RwLock::new(state)),
         })
     }
 
-    /// Persist state atomically
-    async fn persist(&self) -> Result<()> {
-        debug!("Persisting FileStore to {:?}", self.path);
-
-        if let Some(parent) = self.path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        let tmp = self.path.with_extension("tmp");
-        let state = self.state.read().await;
-
-        let data = serde_json::to_vec_pretty(&*state)?;
-        tokio::fs::write(&tmp, data).await?;
-        tokio::fs::rename(&tmp, &self.path).await?;
-
-        Ok(())
+    async fn update(&self, change: impl FnOnce(&mut FileState) + Send + 'static) -> Result<()> {
+        let mut state = self.state.clone().write_owned().await;
+        let path = self.path.clone();
+        // Keep the lock through file commit and publication even if the caller is cancelled.
+        tokio::task::spawn_blocking(move || {
+            let mut candidate = state.clone();
+            change(&mut candidate);
+            debug!("Persisting FileStore to {:?}", path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let tmp = path.with_extension("tmp");
+            let data = serde_json::to_vec_pretty(&candidate)?;
+            std::fs::write(&tmp, data)?;
+            std::fs::rename(&tmp, &path)?;
+            *state = candidate;
+            Ok(())
+        })
+        .await?
     }
 }
 
@@ -78,10 +82,11 @@ impl Store for FileStore {
     // -------- Users --------
 
     async fn create_user(&self, user: UserRow) -> Result<UserRow> {
-        let mut state = self.state.write().await;
-        state.users.insert(user.id, user.clone());
-        drop(state);
-        self.persist().await?;
+        let candidate = user.clone();
+        self.update(move |state| {
+            state.users.insert(candidate.id, candidate);
+        })
+        .await?;
         Ok(user)
     }
 
@@ -95,10 +100,10 @@ impl Store for FileStore {
     }
 
     async fn delete_user(&self, id: UserId) -> Result<()> {
-        let mut state = self.state.write().await;
-        state.users.remove(&id);
-        drop(state);
-        self.persist().await?;
+        self.update(move |state| {
+            state.users.remove(&id);
+        })
+        .await?;
         Ok(())
     }
 
@@ -107,10 +112,11 @@ impl Store for FileStore {
     }
 
     async fn _update_user(&self, user: UserRow) -> Result<UserRow> {
-        let mut state = self.state.write().await;
-        state.users.insert(user.id, user.clone());
-        drop(state);
-        self.persist().await?;
+        let candidate = user.clone();
+        self.update(move |state| {
+            state.users.insert(candidate.id, candidate);
+        })
+        .await?;
         Ok(user)
     }
 
@@ -172,18 +178,19 @@ impl Store for FileStore {
     // -------- Groups --------
 
     async fn create_group(&self, group: GroupRow) -> Result<GroupRow> {
-        let mut state = self.state.write().await;
-        state.groups.insert(group.id, group.clone());
-        drop(state);
-        self.persist().await?;
+        let candidate = group.clone();
+        self.update(move |state| {
+            state.groups.insert(candidate.id, candidate);
+        })
+        .await?;
         Ok(group)
     }
 
     async fn delete_group(&self, id: UserId) -> Result<()> {
-        let mut state = self.state.write().await;
-        state.groups.remove(&id);
-        drop(state);
-        self.persist().await?;
+        self.update(move |state| {
+            state.groups.remove(&id);
+        })
+        .await?;
         Ok(())
     }
 
@@ -224,18 +231,19 @@ impl Store for FileStore {
     // -------- Expenses --------
 
     async fn create_expense(&self, expense: ExpenseRow) -> Result<ExpenseRow> {
-        let mut state = self.state.write().await;
-        state.expenses.insert(expense.id, expense.clone());
-        drop(state);
-        self.persist().await?;
+        let candidate = expense.clone();
+        self.update(move |state| {
+            state.expenses.insert(candidate.id, candidate);
+        })
+        .await?;
         Ok(expense)
     }
 
     async fn delete_expense(&self, id: ExpenseId) -> Result<()> {
-        let mut state = self.state.write().await;
-        state.expenses.remove(&id);
-        drop(state);
-        self.persist().await?;
+        self.update(move |state| {
+            state.expenses.remove(&id);
+        })
+        .await?;
         Ok(())
     }
 
@@ -261,5 +269,60 @@ impl Store for FileStore {
             .filter(|e| e.group_id == Some(group_id))
             .cloned()
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_persistence_does_not_leave_an_expense() {
+        let parent = std::env::temp_dir().join(format!("kvittis-{}", Uuid::new_v4()));
+        let store = FileStore::connect(parent.join("store.json")).await.unwrap();
+        std::fs::write(&parent, b"not a directory").unwrap();
+        let user = Uuid::new_v4();
+        let expense = ExpenseRow::new(Uuid::new_v4(), user, vec![user], 100, None, None, 0);
+
+        assert!(store.create_expense(expense.clone()).await.is_err());
+        assert!(store.get_expense(expense.id).await.unwrap().is_none());
+        assert!(store.list_expenses_for_user(user).await.unwrap().is_empty());
+
+        std::fs::remove_file(parent).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_rename_does_not_publish_an_expense() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("kvittis-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir)?;
+        let result: Result<()> = async {
+            let path = dir.join("store.json");
+            let backup = dir.join("backup.json");
+            let store = FileStore::connect(&path).await?;
+            let user = Uuid::new_v4();
+            let saved = ExpenseRow::new(Uuid::new_v4(), user, vec![user], 100, None, None, 0);
+            let rejected = ExpenseRow::new(Uuid::new_v4(), user, vec![user], 200, None, None, 0);
+            store.create_expense(saved.clone()).await?;
+
+            std::fs::rename(&path, &backup)?;
+            std::fs::create_dir(&path)?;
+            anyhow::ensure!(store.create_expense(rejected.clone()).await.is_err());
+            // Confirm the failure was after writing a complete temporary JSON file.
+            let _: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path.with_extension("tmp"))?)?;
+            anyhow::ensure!(store.get_expense(rejected.id).await?.is_none());
+            anyhow::ensure!(store.get_expense(saved.id).await?.is_some());
+
+            std::fs::remove_dir(&path)?;
+            std::fs::rename(&backup, &path)?;
+            let reopened = FileStore::connect(&path).await?;
+            let restored = reopened.get_expense(saved.id).await?;
+            anyhow::ensure!(restored.is_some_and(|expense| expense.amount == 100));
+            anyhow::ensure!(reopened.get_expense(rejected.id).await?.is_none());
+            Ok(())
+        }
+        .await;
+        std::fs::remove_dir_all(&dir)?;
+        result
     }
 }
