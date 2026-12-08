@@ -13,8 +13,11 @@ who needs to pay whom.
   cannot leave a partial expense.
 - [x] Test creation and group balances for each member, including multiple
   expenses, uneven splits, invalid input, and failed writes.
-- [ ] Decide whether participants can be changed after an expense is created;
-  implement that behavior if needed.
+- [x] Reject expenses with no participants. Only current members of a group
+  can delete its expenses; only participants can delete non-group expenses
+  (being the payer alone is not sufficient).
+- [x] Keep participants immutable after creation. Changing them requires
+  deleting and recreating the expense, which gives it a new ID and timestamp.
 
 ## Frontend
 

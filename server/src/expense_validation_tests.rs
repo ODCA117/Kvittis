@@ -68,7 +68,7 @@ async fn register(app: &Router) -> (Value, String) {
 }
 
 #[tokio::test]
-async fn rejects_non_positive_amounts_without_creating_expenses() {
+async fn rejects_invalid_amounts_and_empty_participants_without_creating_expenses() {
     let app = app().await;
     let (payer, token) = register(&app).await;
 
@@ -119,18 +119,46 @@ async fn rejects_non_positive_amounts_without_creating_expenses() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(fetched["amount"], 1);
-    let (status, expense) = post(
+    let (status, group) = post(
         &app,
-        "/api/expense",
+        "/api/group",
         Some(&token),
-        json!({
-            "action": "create", "payer": payer, "participants": [],
-            "amount": 100, "group_id": null
-        }),
+        json!({"action": "create", "name": "Non-empty expenses"}),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(expense["participants"], json!([]));
+    for group_id in [Value::Null, group["id"].clone()] {
+        let (status, _) = post(
+            &app,
+            "/api/expense",
+            Some(&token),
+            json!({
+                "action": "create", "payer": payer, "participants": [],
+                "amount": 100, "group_id": group_id
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    let (status, expenses) = post(
+        &app,
+        "/api/expense",
+        Some(&token),
+        json!({"action": "list_for_user", "user_id": payer}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(expenses.as_array().unwrap().len(), 1);
+    let (status, expenses) = post(
+        &app,
+        "/api/expense",
+        Some(&token),
+        json!({"action": "list_for_group", "group_id": group["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(expenses, json!([]));
 }
 
 #[tokio::test]
@@ -345,4 +373,130 @@ async fn group_expenses_require_member_payers_and_participants() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn expense_deletion_uses_participants_or_current_group_members() {
+    let app = app().await;
+    let (payer, payer_token) = register(&app).await;
+    let (participant, participant_token) = register(&app).await;
+    let (group_member, group_member_token) = register(&app).await;
+    let (_, outsider_token) = register(&app).await;
+
+    let (status, group) = post(
+        &app,
+        "/api/group",
+        Some(&payer_token),
+        json!({"action": "create", "name": "Deletion"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    for member in [&participant, &group_member] {
+        let (status, _) = post(
+            &app,
+            "/api/group",
+            Some(&payer_token),
+            json!({
+                "action": "add_member", "group_id": group["id"],
+                "new_member": member, "role": "Member"
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (status, non_group_expense) = post(
+        &app,
+        "/api/expense",
+        Some(&payer_token),
+        json!({
+            "action": "create", "payer": payer, "participants": [participant],
+            "amount": 100, "group_id": null
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _) = post(
+        &app,
+        "/api/expense",
+        Some(&outsider_token),
+        json!({"action": "delete", "id": non_group_expense["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(
+        &app,
+        "/api/expense",
+        Some(&participant_token),
+        json!({"action": "get", "id": non_group_expense["id"]}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "denied deletion must preserve expense"
+    );
+
+    let (status, _) = post(
+        &app,
+        "/api/expense",
+        Some(&payer_token),
+        json!({"action": "delete", "id": non_group_expense["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "payer is not a participant");
+    let (status, _) = post(
+        &app,
+        "/api/expense",
+        Some(&participant_token),
+        json!({"action": "delete", "id": non_group_expense["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, group_expense) = post(
+        &app,
+        "/api/expense",
+        Some(&payer_token),
+        json!({
+            "action": "create", "payer": payer, "participants": [participant],
+            "amount": 200, "group_id": group["id"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = post(
+        &app,
+        "/api/expense",
+        Some(&outsider_token),
+        json!({"action": "delete", "id": group_expense["id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(
+        &app,
+        "/api/expense",
+        Some(&payer_token),
+        json!({"action": "get", "id": group_expense["id"]}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "denied deletion must preserve expense"
+    );
+
+    let (status, _) = post(
+        &app,
+        "/api/expense",
+        Some(&group_member_token),
+        json!({"action": "delete", "id": group_expense["id"]}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "current member need not be a participant"
+    );
 }

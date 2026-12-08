@@ -407,6 +407,9 @@ impl AppState {
         if expense_req.amount <= 0 {
             return Err(AccessError::InvalidExpense("Expense amount must be positive").into());
         }
+        if expense_req.participants.is_empty() {
+            return Err(AccessError::InvalidExpense("Expense needs participants").into());
+        }
         let mut participants = HashSet::new();
         if expense_req
             .participants
@@ -472,7 +475,15 @@ impl AppState {
             .get_expense(expense_req.id)
             .await?
             .ok_or(AccessError::ExpenseNotFound)?;
-        if !guard.can_access_expense(user, &stored).await? {
+        let can_delete = match stored.group_id {
+            Some(group_id) => guard
+                .store
+                .get_group_for_user(user, group_id)
+                .await?
+                .is_some(),
+            None => stored.participants.contains(&user),
+        };
+        if !can_delete {
             return Err(AccessError::ExpenseNotFound.into());
         }
         guard.store.delete_expense(expense_req.id).await?;
