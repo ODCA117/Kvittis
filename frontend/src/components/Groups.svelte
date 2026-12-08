@@ -14,6 +14,9 @@
     let showGroupDetail = false;
     let detailRequest = 0;
     let loadingDetail = false;
+    let balanceRequest = 0;
+    let balanceState = 'loading';
+    let balanceError = '';
     let searchRequest = 0;
     let memberQuery = '';
     let memberResults = [];
@@ -188,6 +191,32 @@
         }
     }
 
+    async function loadGroupBalances(groupId) {
+        const request = ++balanceRequest;
+        const detail = detailRequest;
+        balanceState = 'loading';
+        balanceError = '';
+        try {
+            const result = await getGroupBalances(groupId, $token);
+            if (request !== balanceRequest || detail !== detailRequest) return;
+            if (isError(result) || result?.error) {
+                balanceError = result.message || result.error || 'Unknown error';
+                balanceState = 'error';
+            } else if (!Array.isArray(result)) {
+                balanceError = 'Unexpected response';
+                balanceState = 'error';
+            } else {
+                groupBalances.set(result);
+                balanceState = 'success';
+            }
+        } catch (e) {
+            if (request === balanceRequest && detail === detailRequest) {
+                balanceError = 'Network error';
+                balanceState = 'error';
+            }
+        }
+    }
+
     async function viewGroupDetails(groupId) {
         const detail = ++detailRequest;
         resetMemberSearch();
@@ -224,17 +253,7 @@
                 if (operation) pendingAdds.delete(groupId);
                 currentGroup.set(result);
                 showGroupDetail = true;
-                
-                // Load group balances
-                try {
-                    const balancesResult = await getGroupBalances(groupId, $token);
-                    if (detail !== detailRequest) return;
-                    if (!isError(balancesResult) && !balancesResult?.error) {
-                        groupBalances.set(balancesResult);
-                    }
-                } catch (e) {
-                    console.error("Failed to load group balances:", e);
-                }
+                loadGroupBalances(groupId);
             }
         } catch (e) {
             if (detail === detailRequest) {
@@ -439,7 +458,12 @@
                 {/if}
                 
                 <h4>Group Balances</h4>
-                {#if $groupBalances.length === 0}
+                {#if balanceState === 'loading'}
+                    <p role="status">Loading group balances...</p>
+                {:else if balanceState === 'error'}
+                    <p class="error-message" role="alert">Could not load group balances: {balanceError}</p>
+                    <button type="button" class="btn btn-secondary" on:click={() => loadGroupBalances(selectedGroupId)}>Retry balances</button>
+                {:else if $groupBalances.length === 0}
                     <p class="empty-state">No group balances yet.</p>
                 {:else}
                     <table class="data-table">

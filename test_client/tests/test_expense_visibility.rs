@@ -140,6 +140,10 @@ async fn group_membership_and_expense_involvement_grant_access() -> anyhow::Resu
     owner.add_user_to_group(group.id, member_id).await?;
     owner.add_user_to_group(group.id, outsider_id).await?;
 
+    for account in [&owner, &member, &outsider] {
+        assert!(account.get_group_balances(group.id).await?.is_empty());
+    }
+
     let outsider_pays = owner
         .create_expense(outsider_id, vec![member_id], 100, None, Some(group.id))
         .await?;
@@ -202,7 +206,16 @@ async fn group_membership_and_expense_involvement_grant_access() -> anyhow::Resu
         .await?;
     }
     assert_eq!(owner.list_expenses_for_group(group.id).await?.len(), 4);
-    assert!(!member.get_group_balances(group.id).await?.is_empty());
+    for account in [&owner, &member, &outsider] {
+        let balances = account.get_group_balances(group.id).await?;
+        assert_eq!(balances.len(), 2);
+        assert!(balances
+            .iter()
+            .any(|b| b.from == member_id && b.to == owner_id && b.amount == 400));
+        assert!(balances
+            .iter()
+            .any(|b| b.from == outsider_id && b.to == owner_id && b.amount == 100));
+    }
     for group_id in [group.id, GroupId::nil()] {
         assert_error(
             &stranger,

@@ -17,14 +17,21 @@ function getAuthHeaders(token) {
 }
 
 // Generic POST request
-async function apiPost(endpoint, data, token = null) {
+async function apiPost(endpoint, data, token = null, requireSuccess = false) {
   try {
     const resp = await fetch(endpoint, {
       method: "POST",
       headers: getAuthHeaders(token),
       body: JSON.stringify(data),
     });
-    return await resp.json();
+    const result = await resp.json().catch((error) => {
+      if (!requireSuccess) throw error;
+      return { message: resp.ok ? "Unexpected response" : `Request failed (${resp.status})` };
+    });
+    if (requireSuccess && !resp.ok && !hasError(result) && !result?.error) {
+      return { message: `Request failed (${resp.status})` };
+    }
+    return result;
   } catch (e) {
     return { message: "Network error" };
   }
@@ -122,6 +129,7 @@ export async function getGroupBalances(groupId, token) {
       group_id: groupId,
     },
     token,
+    true,
   );
 }
 
