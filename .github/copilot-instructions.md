@@ -2,6 +2,9 @@
 
 ## Build, test, and run
 
+Rust code is recommended to run with --release flag. Both tests and 
+server. If there are failing tests. Does can be run with debugging for more information.
+But to increase speed, prefer to use --release builds.
 Run Rust commands from the repository root:
 
 ```bash
