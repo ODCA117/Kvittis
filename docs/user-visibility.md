@@ -37,7 +37,8 @@ member count. The existing detail flow can continue to call `getGroup(groupId)`
 when a group is selected and display members from that response.
 
 ## Expenses
-- A user may get or delete an expense if they are a member of its group, or if they are part of the expense as its payer or a participant.
+- A user may get an expense if they are a member of its group, or if they are part of the expense as its payer or a participant.
+- Only current group members may delete group expenses; only participants may delete non-group expenses.
 - Only a member of a group may create an expense in that group. The creating user may, but need not, be its payer or a participant.
 - A user creating an expense outside a group must be its payer or a participant.
 - Expenses that are not in a group are visible only to users who are part of the expense as its payer or a participant.
@@ -62,8 +63,9 @@ and `group_id` select expense data, not the caller's identity.
   Being a payer or participant does not grant permission to create in a group.
 - Missing, invalid, or revoked authentication returns `401`.
 
-Membership-based access requires a non-deleted group. Payer/participant access
-to existing expenses remains valid even after the group is deleted.
+Membership-based access requires a non-deleted group. Payers and participants
+can still read their expenses after the group is deleted, but cannot delete
+those group expenses.
 
 ### Balances
 

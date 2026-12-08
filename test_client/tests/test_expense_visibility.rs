@@ -57,13 +57,12 @@ async fn non_group_expenses_require_payer_or_participant_access() -> anyhow::Res
     let participant_id = participant.get_user().await?.user.id;
 
     let payer_only = payer
-        .create_expense(payer_id, vec![], 100, None, None)
+        .create_expense(payer_id, vec![payer_id], 100, None, None)
         .await?;
-    assert!(payer
-        .get_expense(payer_only.id)
-        .await?
-        .participants
-        .is_empty());
+    assert_eq!(
+        payer.get_expense(payer_only.id).await?.participants,
+        vec![payer_id]
+    );
     assert_eq!(payer.list_expenses_for_user(payer_id).await?.len(), 1);
     for action in ["get", "delete"] {
         for id in [payer_only.id, ExpenseId::nil()] {
@@ -216,6 +215,7 @@ async fn group_membership_and_expense_involvement_grant_access() -> anyhow::Resu
     }
 
     member.delete_expense(member_uninvolved.id).await?;
+    member.delete_expense(private.id).await?;
     owner.delete_group(group.id).await?;
     assert_error(
         &member,
@@ -257,9 +257,16 @@ async fn group_membership_and_expense_involvement_grant_access() -> anyhow::Resu
     )
     .await?;
 
-    outsider.delete_expense(outsider_pays.id).await?;
-    outsider.delete_expense(outsider_participates.id).await?;
-    member.delete_expense(private.id).await?;
+    for expense_id in [outsider_pays.id, outsider_participates.id] {
+        assert_error(
+            &outsider,
+            "/api/expense",
+            json!({"action": "delete", "id": expense_id}),
+            StatusCode::NOT_FOUND,
+            "Expense not found",
+        )
+        .await?;
+    }
     owner.delete_user().await?;
     member.delete_user().await?;
     outsider.delete_user().await?;
@@ -296,7 +303,15 @@ async fn user_balances_are_only_available_to_their_owner() -> anyhow::Result<()>
         )
         .await?;
     }
-    payer.delete_expense(expense.id).await?;
+    assert_error(
+        &payer,
+        "/api/expense",
+        json!({"action": "delete", "id": expense.id}),
+        StatusCode::NOT_FOUND,
+        "Expense not found",
+    )
+    .await?;
+    participant.delete_expense(expense.id).await?;
     payer.delete_user().await?;
     participant.delete_user().await?;
     Ok(())
