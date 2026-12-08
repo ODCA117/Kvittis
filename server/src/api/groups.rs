@@ -80,7 +80,7 @@ pub async fn group_handler(
             new_member,
             role,
         } => {
-            // NOTE: Only add if admin of group
+            // Any existing group member may add members.
             debug!(
                 "Add group member: group={:?} member={:?}",
                 group_id, new_member

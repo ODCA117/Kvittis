@@ -1,7 +1,7 @@
 <script>
-    import { onMount } from 'svelte';
+    import { onMount, onDestroy, tick } from 'svelte';
     import { token, groups, currentGroup, groupBalances, isLoading, currentUser, allUsers } from '../lib/stores.js';
-    import { listGroups, createGroup, getGroup, deleteGroup, getGroupBalances, isError, formatDateShort, centsToDollars } from '../lib/api.js';
+    import { listGroups, createGroup, getGroup, deleteGroup, getGroupBalances, searchUsers, addGroupMember, isError, formatDateShort, centsToDollars } from '../lib/api.js';
 
     export let navigateTo;
 
@@ -12,6 +12,136 @@
     let groupSuccess = '';
     let selectedGroupId = null;
     let showGroupDetail = false;
+    let detailRequest = 0;
+    let loadingDetail = false;
+    let searchRequest = 0;
+    let memberQuery = '';
+    let memberResults = [];
+    let memberError = '';
+    let memberSuccess = '';
+    let searched = false;
+    let searching = false;
+    let addingMember = false;
+    let refreshNeeded = false;
+    let addedMemberIds = [];
+    const pendingAdds = new Map();
+
+    function focusDialog(node) {
+        const trigger = document.activeElement;
+        tick().then(() => { if (node.isConnected) node.focus(); });
+        return { destroy: () => { if (trigger?.isConnected) trigger.focus(); } };
+    }
+
+    function handleDialogKeydown(event, close) {
+        if (event.key === 'Escape') close();
+        if (event.key !== 'Tab') return;
+        const controls = event.currentTarget.querySelectorAll('button:not(:disabled), input:not(:disabled)');
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (event.shiftKey && (document.activeElement === first || document.activeElement === event.currentTarget)) {
+            event.preventDefault();
+            last?.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first?.focus();
+        }
+    }
+
+    $: availableMembers = memberResults.filter(user =>
+        !addedMemberIds.includes(user.id) &&
+        !$currentGroup?.members?.some(member => member[0] === user.id)
+    );
+
+    function resetMemberSearch() {
+        searchRequest++;
+        memberQuery = '';
+        memberResults = [];
+        memberError = '';
+        memberSuccess = '';
+        searched = false;
+        searching = false;
+        addingMember = false;
+        refreshNeeded = false;
+        addedMemberIds = [];
+    }
+
+    function memberQueryChanged() {
+        if (refreshNeeded) return;
+        searchRequest++;
+        memberResults = [];
+        memberError = '';
+        searched = false;
+        searching = false;
+    }
+
+    async function handleMemberSearch() {
+        const query = memberQuery.trim();
+        if (!query || !$token || !showGroupDetail || addingMember || refreshNeeded) return;
+
+        const request = ++searchRequest;
+        const detail = detailRequest;
+        memberResults = [];
+        memberError = '';
+        searched = false;
+        searching = true;
+        try {
+            const result = await searchUsers(query, $token);
+            if (request !== searchRequest || detail !== detailRequest) return;
+            if (isError(result) || result?.error) {
+                memberError = result.message || result.error;
+            } else {
+                memberResults = result.user;
+                searched = true;
+            }
+        } catch (e) {
+            if (request === searchRequest && detail === detailRequest) memberError = 'Network error';
+        } finally {
+            if (request === searchRequest && detail === detailRequest) searching = false;
+        }
+    }
+
+    async function handleAddMember(user) {
+        if (addingMember || refreshNeeded || pendingAdds.has(selectedGroupId) || !$token || !showGroupDetail) return;
+        const detail = detailRequest;
+        const groupId = selectedGroupId;
+        const authToken = $token;
+        addingMember = true;
+        memberError = '';
+        memberSuccess = '';
+        const operation = {
+            user,
+            promise: addGroupMember(groupId, user.id, 'Member', authToken)
+                .catch(() => ({ message: 'Network error' })),
+        };
+        pendingAdds.set(groupId, operation);
+        try {
+            const result = await operation.promise;
+            if (detail !== detailRequest) return;
+            if (isError(result) || result?.error) {
+                memberError = `Could not add ${user.username}: ${result.message || result.error}`;
+                pendingAdds.delete(groupId);
+                return;
+            }
+
+            addedMemberIds = [...addedMemberIds, user.id];
+            memberSuccess = `${user.username} was added to the group.`;
+            refreshNeeded = true;
+            allUsers.update(users => new Map(users).set(user.id, user.username));
+            const updatedGroup = await getGroup(groupId, authToken);
+            if (detail !== detailRequest) return;
+            if (isError(updatedGroup) || updatedGroup?.error) {
+                memberError = `Member added, but group details could not be refreshed: ${updatedGroup.message || updatedGroup.error}`;
+            } else {
+                currentGroup.set(updatedGroup);
+                pendingAdds.delete(groupId);
+                refreshNeeded = false;
+            }
+        } catch (e) {
+            if (detail === detailRequest) memberError = 'Member added, but group details could not be refreshed: Network error';
+        } finally {
+            if (detail === detailRequest) addingMember = false;
+        }
+    }
 
     async function loadGroups() {
         if (!$token) return;
@@ -59,24 +189,66 @@
     }
 
     async function viewGroupDetails(groupId) {
+        const detail = ++detailRequest;
+        resetMemberSearch();
+        selectedGroupId = groupId;
+        showGroupDetail = false;
+        currentGroup.set(null);
+        groupBalances.set([]);
+        groupError = '';
+        loadingDetail = true;
         isLoading.set(true);
+        const operation = pendingAdds.get(groupId);
         try {
+            if (operation) {
+                const addResult = await operation.promise;
+                if (detail !== detailRequest) return;
+                if (isError(addResult) || addResult?.error) {
+                    memberError = `Could not add ${operation.user.username}: ${addResult.message || addResult.error}`;
+                } else {
+                    addedMemberIds = [operation.user.id];
+                    memberSuccess = `${operation.user.username} was added to the group.`;
+                    allUsers.update(users => new Map(users).set(operation.user.id, operation.user.username));
+                }
+            }
             const result = await getGroup(groupId, $token);
-            if (!isError(result)) {
+            if (detail !== detailRequest) return;
+            if (isError(result) || result?.error) {
+                const error = result.message || result.error;
+                groupError = memberSuccess
+                    ? `Member added, but group details could not be refreshed: ${error}. Select the group to retry.`
+                    : memberError
+                        ? `${memberError}. Could not load group details: ${error}`
+                        : error;
+            } else {
+                if (operation) pendingAdds.delete(groupId);
                 currentGroup.set(result);
-                selectedGroupId = groupId;
                 showGroupDetail = true;
                 
                 // Load group balances
-                const balancesResult = await getGroupBalances(groupId, $token);
-                if (!isError(balancesResult)) {
-                    groupBalances.set(balancesResult);
+                try {
+                    const balancesResult = await getGroupBalances(groupId, $token);
+                    if (detail !== detailRequest) return;
+                    if (!isError(balancesResult) && !balancesResult?.error) {
+                        groupBalances.set(balancesResult);
+                    }
+                } catch (e) {
+                    console.error("Failed to load group balances:", e);
                 }
             }
         } catch (e) {
-            console.error("Failed to load group details:", e);
+            if (detail === detailRequest) {
+                groupError = memberSuccess
+                    ? 'Member added, but group details could not be refreshed: Network error. Select the group to retry.'
+                    : memberError
+                        ? `${memberError}. Could not load group details: Network error`
+                        : 'Could not load group details: Network error';
+            }
         } finally {
-            isLoading.set(false);
+            if (detail === detailRequest) {
+                loadingDetail = false;
+                isLoading.set(false);
+            }
         }
     }
 
@@ -90,7 +262,7 @@
                 groupError = result.message;
             } else {
                 groupSuccess = 'Group deleted successfully!';
-                showGroupDetail = false;
+                closeGroupDetail();
                 await loadGroups();
                 setTimeout(() => groupSuccess = '', 3000);
             }
@@ -102,10 +274,23 @@
     }
 
     function closeGroupDetail() {
+        detailRequest++;
+        resetMemberSearch();
+        selectedGroupId = null;
         showGroupDetail = false;
         currentGroup.set(null);
         groupBalances.set([]);
+        if (loadingDetail) {
+            loadingDetail = false;
+            isLoading.set(false);
+        }
     }
+
+    onDestroy(() => {
+        detailRequest++;
+        searchRequest++;
+        if (loadingDetail) isLoading.set(false);
+    });
 
     // Load groups on mount
     onMount(() => {
@@ -145,12 +330,12 @@
                 <p class="empty-state">No groups yet.</p>
             {:else}
                 {#each $groups as group}
-                    <div class="group-card" on:click={() => viewGroupDetails(group.id)}>
+                    <button type="button" class="group-card" on:click={() => viewGroupDetails(group.id)}>
                         <h4>{group.name}</h4>
                         {#if group.last_settled}
                             <p>Last settled: {formatSettledDate(group.last_settled)}</p>
                         {/if}
-                    </div>
+                    </button>
                 {/each}
             {/if}
         </div>
@@ -158,9 +343,10 @@
 
     <!-- Create Group Modal -->
     {#if showCreateModal}
-        <div class="modal-overlay" on:click={() => showCreateModal = false}>
-            <div class="modal" on:click|stopPropagation>
-                <h3>Create New Group</h3>
+        <div class="modal-overlay">
+            <button type="button" class="modal-backdrop" aria-label="Close create group" on:click={() => showCreateModal = false}></button>
+            <div class="modal" role="dialog" aria-modal="true" aria-labelledby="create-group-title" tabindex="-1" use:focusDialog on:keydown={(event) => handleDialogKeydown(event, () => showCreateModal = false)}>
+                <h3 id="create-group-title">Create New Group</h3>
                 <form on:submit={handleCreateGroup} class="form">
                     <div class="form-group">
                         <label for="group-name">Group Name</label>
@@ -185,9 +371,10 @@
 
     <!-- Group Detail Modal -->
     {#if showGroupDetail && $currentGroup}
-        <div class="modal-overlay" on:click={closeGroupDetail}>
-            <div class="modal group-detail" on:click|stopPropagation>
-                <h3>{$currentGroup.name}</h3>
+        <div class="modal-overlay">
+            <button type="button" class="modal-backdrop" aria-label="Close group details" on:click={closeGroupDetail}></button>
+            <div class="modal group-detail" role="dialog" aria-modal="true" aria-labelledby="group-detail-title" tabindex="-1" use:focusDialog on:keydown={(event) => handleDialogKeydown(event, closeGroupDetail)}>
+                <h3 id="group-detail-title">{$currentGroup.name}</h3>
                 <p><strong>Members:</strong> {$currentGroup.members?.length || 0}</p>
                 <p><strong>Last settled:</strong> {formatSettledDate($currentGroup.last_settled)}</p>
                 
@@ -207,6 +394,48 @@
                             {/each}
                         </ul>
                     </div>
+                {/if}
+
+                <h4>Add Group Member</h4>
+                <form on:submit|preventDefault={handleMemberSearch}>
+                    <div class="form-group">
+                        <label for="member-search">Search users by username</label>
+                        <input
+                            id="member-search"
+                            type="search"
+                            bind:value={memberQuery}
+                            on:input={memberQueryChanged}
+                            disabled={addingMember || refreshNeeded}
+                        >
+                    </div>
+                    <button type="submit" class="btn btn-primary" disabled={!memberQuery.trim() || searching || addingMember || refreshNeeded}>
+                        {searching ? 'Searching...' : 'Search'}
+                    </button>
+                </form>
+                {#if memberError}
+                    <p class="error-message" role="alert">{memberError}</p>
+                {/if}
+                {#if memberSuccess}
+                    <p class="success-message" role="status">{memberSuccess}</p>
+                {/if}
+                {#if refreshNeeded && !addingMember}
+                    <p role="status">Close and reopen this group to retry refreshing details before adding more members.</p>
+                {/if}
+                {#if searched}
+                    {#if availableMembers.length === 0}
+                        <p role="status">No users available to add.</p>
+                    {:else}
+                        <ul class="member-results">
+                            {#each availableMembers as user (user.id)}
+                                <li>
+                                    {user.username}
+                                    <button type="button" class="btn btn-primary" on:click={() => handleAddMember(user)} disabled={addingMember || refreshNeeded}>
+                                        Add {user.username}
+                                    </button>
+                                </li>
+                            {/each}
+                        </ul>
+                    {/if}
                 {/if}
                 
                 <h4>Group Balances</h4>
@@ -285,6 +514,8 @@
         padding: 1rem;
         cursor: pointer;
         transition: transform 0.2s, box-shadow 0.2s;
+        text-align: left;
+        width: 100%;
     }
     
     .group-card:hover {
@@ -323,6 +554,7 @@
     }
     
     .modal {
+        position: relative;
         background: var(--card-bg, #fff);
         border-radius: 8px;
         padding: 1.5rem;
@@ -330,6 +562,14 @@
         max-width: 500px;
         width: 90%;
         box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
+    }
+
+    .modal-backdrop {
+        position: absolute;
+        inset: 0;
+        border: 0;
+        background: transparent;
+        cursor: pointer;
     }
     
     .modal h3 {
@@ -363,6 +603,8 @@
     
     .group-detail {
         max-width: 600px;
+        max-height: 90vh;
+        overflow-y: auto;
     }
     
     .group-detail h4 {
@@ -453,5 +695,18 @@
     .member-role {
         color: var(--text-muted, #666);
         font-size: 0.85rem;
+    }
+
+    .member-results {
+        list-style: none;
+        padding: 0;
+    }
+
+    .member-results li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        padding: 0.5rem 0;
     }
 </style>

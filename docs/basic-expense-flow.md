@@ -22,7 +22,7 @@ who needs to pay whom.
 ## Frontend
 
 - [x] Fix group listing to use the server's supported action.
-- [ ] Add a way to add members to a group.
+- [x] Add a way to add members to a group.
 - [ ] Improve participant selection for group expenses.
 - [ ] Verify that each member can see group balances and that errors are
   presented clearly. Dashboard balances currently cover non-group expenses only.
