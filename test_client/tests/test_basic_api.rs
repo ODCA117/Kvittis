@@ -862,82 +862,95 @@ async fn test_group_balances_basic() -> anyhow::Result<()> {
 async fn test_group_balances_with_multiple_expenses() -> anyhow::Result<()> {
     let base_url = std::env::var("KVITTIS_TEST_URL").unwrap_or_else(|_| BASE_URL.to_owned());
     let client = UnauthClient::new(&base_url)?;
-    let new_user_payer1 = create_new_user("test_group_multi_payer1".to_owned());
-    let new_user_payer2 = create_new_user("test_group_multi_payer2".to_owned());
-    let new_user_member = create_new_user("test_group_multi_member".to_owned());
+    let mut members = Vec::new();
+    for name in [
+        "test_group_multi_payer1",
+        "test_group_multi_payer2",
+        "test_group_multi_member",
+    ] {
+        let user = client
+            .register_user(create_new_user(format!("{name}_{}", rand::random::<u64>())))
+            .await?
+            .user;
+        let auth = client
+            .login_user(user.username, PASSWORD.to_owned())
+            .await?;
+        members.push((user.id, auth));
+    }
+    members.sort_by_key(|(id, _)| *id);
+    let [(low, auth_low), (middle, auth_middle), (high, _)] = members.as_slice() else {
+        unreachable!()
+    };
 
-    let payer1 = client.register_user(new_user_payer1.clone()).await?.user;
-    let payer2 = client.register_user(new_user_payer2.clone()).await?.user;
-    let member = client.register_user(new_user_member.clone()).await?.user;
+    let group = auth_low.create_group("test_group_multi_balances").await?;
+    auth_low.add_user_to_group(group.id, *middle).await?;
+    auth_low.add_user_to_group(group.id, *high).await?;
 
-    let auth_payer1 = client
-        .login_user(payer1.username, PASSWORD.to_owned())
-        .await?;
-
-    // Create a group
-    let group = auth_payer1
-        .create_group("test_group_multi_balances")
-        .await?;
-
-    // Add members to the group
-    auth_payer1.add_user_to_group(group.id, payer2.id).await?;
-    auth_payer1.add_user_to_group(group.id, member.id).await?;
-
-    // Payer1 pays 300 for all three
-    let _expense1 = auth_payer1
+    // Low pays 101: low owes 51 and middle owes 50.
+    let expense1 = auth_low
         .create_expense(
-            payer1.id,
-            vec![payer1.id, payer2.id, member.id],
-            300,
+            *low,
+            vec![*middle, *low],
+            101,
             Some("Group expense 1".to_string()),
             Some(group.id),
         )
         .await?;
 
-    // Payer2 pays 201 for all three
-    let auth_payer2 = client
-        .login_user(payer2.username, PASSWORD.to_owned())
-        .await?;
-    let _expense2 = auth_payer2
+    // Middle pays 99: middle owes 50 and high owes 49.
+    let expense2 = auth_middle
         .create_expense(
-            payer2.id,
-            vec![payer1.id, payer2.id, member.id],
-            201,
+            *middle,
+            vec![*high, *middle],
+            99,
             Some("Group expense 2".to_string()),
             Some(group.id),
         )
         .await?;
 
-    // Get group balances - should show net settlement
-    let group_balances = auth_payer1.get_group_balances(group.id).await?;
-    dbg!(&group_balances);
+    for (_, auth) in &members {
+        let expenses = auth.list_expenses_for_group(group.id).await?;
+        assert_eq!(expenses.len(), 2);
+        for (created, payer, amount, participants) in [
+            (&expense1, *low, 101, vec![*low, *middle]),
+            (&expense2, *middle, 99, vec![*middle, *high]),
+        ] {
+            let expense = expenses.iter().find(|e| e.id == created.id).unwrap();
+            assert_eq!(expense.payer, payer);
+            assert_eq!(expense.amount, amount);
+            assert_eq!(expense.group_id, Some(group.id));
+            let mut actual_participants = expense.participants.clone();
+            actual_participants.sort();
+            assert_eq!(actual_participants, participants);
+        }
 
-    for (user_id, expected_balance) in [(payer1.id, 133), (payer2.id, 34), (member.id, -167)] {
-        let received: i64 = group_balances
+        let balances = auth.get_group_balances(group.id).await?;
+        let mut transfers: Vec<_> = balances
             .iter()
-            .filter(|balance| balance.to == user_id)
-            .map(|balance| balance.amount)
-            .sum();
-        let sent: i64 = group_balances
-            .iter()
-            .filter(|balance| balance.from == user_id)
-            .map(|balance| balance.amount)
-            .sum();
-        assert_eq!(
-            received - sent,
-            expected_balance,
-            "Incorrect settlement for user {user_id}"
-        );
+            .map(|balance| (balance.from, balance.to, balance.amount))
+            .collect();
+        transfers.sort();
+        assert_eq!(transfers, vec![(*middle, *low, 1), (*high, *low, 49)]);
+
+        for (user_id, expected_balance) in [(*low, 50), (*middle, -1), (*high, -49)] {
+            let received: i64 = balances
+                .iter()
+                .filter(|balance| balance.to == user_id)
+                .map(|balance| balance.amount)
+                .sum();
+            let sent: i64 = balances
+                .iter()
+                .filter(|balance| balance.from == user_id)
+                .map(|balance| balance.amount)
+                .sum();
+            assert_eq!(received - sent, expected_balance, "user {user_id}");
+        }
     }
 
-    // Cleanup
-    auth_payer1.delete_group(group.id).await?;
-    auth_payer1.delete_user().await?;
-    auth_payer2.delete_user().await?;
-    let auth_member = client
-        .login_user(member.username, PASSWORD.to_owned())
-        .await?;
-    auth_member.delete_user().await?;
+    auth_low.delete_group(group.id).await?;
+    for (_, auth) in members {
+        auth.delete_user().await?;
+    }
     Ok(())
 }
 

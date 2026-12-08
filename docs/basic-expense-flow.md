@@ -11,7 +11,7 @@ who needs to pay whom.
   group membership, before storing an expense.
 - [x] Make expense creation and participant inserts atomic so a failed insert
   cannot leave a partial expense.
-- [ ] Test creation and group balances for each member, including multiple
+- [x] Test creation and group balances for each member, including multiple
   expenses, uneven splits, invalid input, and failed writes.
 - [ ] Decide whether participants can be changed after an expense is created;
   implement that behavior if needed.

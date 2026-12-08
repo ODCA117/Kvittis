@@ -897,10 +897,33 @@ mod tests {
             ))
             .await
             .unwrap();
-        let expense = ExpenseRow::new(Uuid::new_v4(), user, vec![user, user], 100, None, None, 0);
+        let group = Uuid::new_v4();
+        store
+            .create_group(GroupRow::new(group, "group".into(), 0, 0, 0, None))
+            .await
+            .unwrap();
+        let saved = ExpenseRow::new(Uuid::new_v4(), user, vec![user], 75, None, Some(group), 0);
+        store.create_expense(saved.clone()).await.unwrap();
+        let expense = ExpenseRow::new(
+            Uuid::new_v4(),
+            user,
+            vec![user, user],
+            100,
+            None,
+            Some(group),
+            0,
+        );
 
         assert!(store.create_expense(expense.clone()).await.is_err());
         assert!(store.get_expense(expense.id).await.unwrap().is_none());
-        assert!(store.list_expenses_for_user(user).await.unwrap().is_empty());
+        for expenses in [
+            store.list_expenses_for_user(user).await.unwrap(),
+            store.list_expenses_for_group(group).await.unwrap(),
+        ] {
+            assert_eq!(expenses.len(), 1);
+            assert_eq!(expenses[0].id, saved.id);
+            assert_eq!(expenses[0].amount, 75);
+            assert_eq!(expenses[0].participants, vec![user]);
+        }
     }
 }
