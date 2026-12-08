@@ -147,12 +147,9 @@
                 {#each $groups as group}
                     <div class="group-card" on:click={() => viewGroupDetails(group.id)}>
                         <h4>{group.name}</h4>
-                        <p>
-                            <span>{group.members?.length || 0} members</span>
-                            {#if group.last_settled}
-                                <span class="last-settled">| Last settled: {formatSettledDate(group.last_settled)}</span>
-                            {/if}
-                        </p>
+                        {#if group.last_settled}
+                            <p>Last settled: {formatSettledDate(group.last_settled)}</p>
+                        {/if}
                     </div>
                 {/each}
             {/if}
@@ -304,12 +301,6 @@
         margin: 0;
         color: var(--text-secondary, #666);
         font-size: 0.9rem;
-    }
-    
-    .last-settled {
-        margin-left: 0.5rem;
-        font-size: 0.85rem;
-        color: var(--text-muted, #888);
     }
     
     .empty-state {

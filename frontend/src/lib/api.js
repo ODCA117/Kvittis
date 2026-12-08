@@ -138,12 +138,8 @@ export async function deleteGroup(groupId, token) {
   return apiPost("/api/group", { action: "delete", group_id: groupId }, token);
 }
 
-export async function searchGroups(query, token) {
-  return apiPost("/api/group", { action: "search", query }, token);
-}
-
 export async function listGroups(token) {
-  return searchGroups("", token);
+  return apiPost("/api/group", { action: "list" }, token);
 }
 
 export async function addGroupMember(groupId, newMember, role, token) {

@@ -18,7 +18,7 @@ who needs to pay whom.
 
 ## Frontend
 
-- [ ] Fix group listing to use the server's supported action.
+- [x] Fix group listing to use the server's supported action.
 - [ ] Add a way to add members to a group.
 - [ ] Improve participant selection for group expenses.
 - [ ] Verify that each member can see group balances and that errors are
