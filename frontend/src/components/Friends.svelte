@@ -1,13 +1,15 @@
 <script>
-    import { onMount } from 'svelte';
+    import { onMount, onDestroy } from 'svelte';
     import { token, currentUser, allUsers, incomingFriendRequests, outgoingFriendRequests, isLoading } from '../lib/stores.js';
-    import { sendFriendRequest, getPendingFriendRequests, handleFriendRequest, listUsers, isError } from '../lib/api.js';
+    import { sendFriendRequest, getPendingFriendRequests, handleFriendRequest, searchUsers, isError } from '../lib/api.js';
 
     export let navigateTo;
 
     // Local state
     let searchQuery = '';
     let searchResults = [];
+    let searchError = '';
+    let searchRequest = 0;
     let sendRequestError = '';
     let sendRequestSuccess = '';
     let handleRequestError = '';
@@ -32,25 +34,25 @@
     }
 
     // Search for users
-    async function handleSearch() {
-        if (!searchQuery.trim() || !$token) return;
-        
-        isLoading.set(true);
+    async function handleSearch(query) {
+        const request = ++searchRequest;
+        const authToken = $token;
+        searchResults = [];
+        searchError = '';
+        if (!query.trim() || !authToken) return;
+
         try {
-            const result = await searchUsers(searchQuery, $token);
-            if (!isError(result)) {
-                // Handle both SearchUserResponse (user array) and direct array
-                const userList = result.user || result;
-                searchResults = userList.filter(u => 
-                    (u.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                     u.id.toString().toLowerCase().includes(searchQuery.toLowerCase())) &&
-                    u.id !== $currentUser?.id
-                );
+            const result = await searchUsers(query, authToken);
+            if (request !== searchRequest || authToken !== $token) return;
+            if (isError(result) || result?.error) {
+                searchError = result.message || result.error;
+            } else if (Array.isArray(result?.user)) {
+                searchResults = result.user.filter(u => u.id !== $currentUser?.id);
+            } else {
+                searchError = 'Unexpected search response';
             }
         } catch (e) {
-            console.error("Failed to search users:", e);
-        } finally {
-            isLoading.set(false);
+            if (request === searchRequest && authToken === $token) searchError = 'Network error';
         }
     }
 
@@ -71,8 +73,10 @@
                 // Reload friend requests
                 await loadFriendRequests();
                 // Clear search
+                searchRequest++;
                 searchQuery = '';
                 searchResults = [];
+                searchError = '';
             }
         } catch (e) {
             sendRequestError = 'Network error';
@@ -115,6 +119,7 @@
     onMount(() => {
         loadFriendRequests();
     });
+    onDestroy(() => { searchRequest++; });
 
     // Helper to get action button text based on request status
     function getStatusText(status) {
@@ -140,10 +145,14 @@
                 id="friend-search"
                 bind:value={searchQuery}
                 placeholder="Enter username..."
-                on:input={(e) => { if (e.target.value.trim()) handleSearch(); else searchResults = []; }}
+                on:input={(e) => handleSearch(e.currentTarget.value)}
             >
         </div>
-        
+
+        {#if searchError}
+            <p class="error-message" role="alert">{searchError}</p>
+        {/if}
+
         {#if searchResults.length > 0}
             <div class="search-results">
                 <h4>Search Results:</h4>

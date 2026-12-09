@@ -2,15 +2,6 @@
 
 These are brief code-inspection notes, not runtime reproductions.
 
-## Friend search does not work
-
-- **Reported:** Searching for a user in the Friends tab produces no useful result.
-- **Starting point:** `frontend/src/components/Friends.svelte:40` calls
-  `searchUsers` without importing it (line 4 imports `listUsers` instead). The
-  resulting error is only logged to the browser console.
-- **Also check:** `server/src/state.rs:264` matches usernames case-sensitively,
-  even though the frontend's local filter is case-insensitive.
-
 ## Payer selector shows users beyond friends
 
 - **Reported:** The payer selector exposes all users; it should show friends.

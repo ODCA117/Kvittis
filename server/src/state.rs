@@ -265,9 +265,10 @@ impl AppState {
         let guard = self.data.read().await;
         // NOTE: This is could be optimized later.
         let users = guard.store.list_users().await?;
+        let query_lowercase = query.to_lowercase();
         let users: Vec<PublicUser> = users
             .into_iter()
-            .filter(|u| u.username.contains(query))
+            .filter(|u| u.username.to_lowercase().contains(&query_lowercase))
             .map(|u| u.into())
             .collect();
         debug!(

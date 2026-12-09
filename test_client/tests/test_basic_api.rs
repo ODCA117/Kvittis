@@ -211,7 +211,7 @@ async fn test_accept_friend_request() -> anyhow::Result<()> {
 #[tokio::test]
 async fn test_search_users() -> anyhow::Result<()> {
     let client = UnauthClient::new(BASE_URL)?;
-    let new_user1 = create_new_user("search_users_test_user1".to_owned());
+    let new_user1 = create_new_user("search_Users_test_User1".to_owned());
     let new_user2 = create_new_user("search_users_test_user2".to_owned());
     let user1 = client.register_user(new_user1.clone()).await?.user;
     let user2 = client.register_user(new_user2.clone()).await?.user;
@@ -223,7 +223,7 @@ async fn test_search_users() -> anyhow::Result<()> {
         .login_user(user2.username, PASSWORD.to_owned())
         .await?;
 
-    let search_results = user1.search_users("search_users_test").await?;
+    let search_results = user1.search_users("SEARCH_users_TEST").await?;
     dbg!(&search_results);
     let usernames: Vec<String> = search_results
         .user
@@ -233,7 +233,7 @@ async fn test_search_users() -> anyhow::Result<()> {
     assert!(usernames.contains(&new_user1.username.to_string()));
     assert!(usernames.contains(&new_user2.username.to_string()));
 
-    let search_results = user1.search_users("user1").await?;
+    let search_results = user1.search_users("uSeR1").await?;
     dbg!(&search_results);
     let usernames: Vec<String> = search_results
         .user
@@ -242,6 +242,15 @@ async fn test_search_users() -> anyhow::Result<()> {
         .collect();
     assert!(usernames.contains(&new_user1.username.to_string()));
     assert!(!usernames.contains(&new_user2.username.to_string()));
+
+    let search_results = user1.search_users("").await?;
+    let usernames: Vec<String> = search_results
+        .user
+        .iter()
+        .map(|u| u.username.clone())
+        .collect();
+    assert!(usernames.contains(&new_user1.username));
+    assert!(usernames.contains(&new_user2.username));
 
     user1.delete_user().await?;
     user2.delete_user().await?;
