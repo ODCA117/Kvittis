@@ -1,7 +1,7 @@
 <script>
-    import { onDestroy } from 'svelte';
+    import { onMount, onDestroy } from 'svelte';
     import { token, currentUser, allUsers, balances, expenses, groups, isLoading } from '../lib/stores.js';
-    import { createExpense, getGroup, getUserBalances, listExpensesForUser, isError } from '../lib/api.js';
+    import { createExpense, getGroup, getUser, getUserBalances, listExpensesForUser, isError } from '../lib/api.js';
     import UserInfo from './UserInfo.svelte';
     import NetBalance from './NetBalance.svelte';
     import BalancesTable from './BalancesTable.svelte';
@@ -26,27 +26,68 @@
     let submittingExpense = false;
     let successTimer;
     let alive = true;
+    let mounted = false;
+    let friendIds = [];
+    let friendsToken = null;
+    let friendsUserId = null;
+    let friendRequest = 0;
+    let loadingFriends = false;
+    let friendsError = '';
 
     let expenseError = '';
     let expenseSuccess = '';
 
     $: groupReady = !!expenseGroup && loadedGroupId === expenseGroup &&
         loadedToken === $token && loadedUserId === $currentUser?.id;
+    $: if (mounted) loadFriends($token, $currentUser?.id);
 
     // Populate payer select options
     $: payerOptions = (expenseGroup
         ? groupMembers.map(id => [id, $allUsers.get(id) || id])
-        : Array.from($allUsers.entries()))
+        : [...new Set([
+            ...($token && $currentUser?.id ? [$currentUser.id] : []),
+            ...(friendsToken === $token && friendsUserId === $currentUser?.id ? friendIds : [])
+        ])].map(id => [id, $allUsers.get(id) || (id === $currentUser?.id && $currentUser.username) || id]))
         .sort((a, b) => a[1].localeCompare(b[1]))
         .map(([id, username]) => ({
             value: id,
             label: `${username}${id === $currentUser?.id ? ' (You)' : ''}`
         }));
+    $: if (expensePayer && !payerOptions.some(option => option.value === expensePayer)) expensePayer = '';
 
     // Helper to get username
     function getUsername(id) {
         if ($currentUser?.id === id) return 'You';
         return $allUsers.get(id) || id;
+    }
+
+    async function loadFriends(authToken, userId) {
+        const request = ++friendRequest;
+        friendIds = [];
+        friendsToken = null;
+        friendsUserId = null;
+        friendsError = '';
+        loadingFriends = !!authToken && !!userId;
+        if (!loadingFriends) return;
+
+        try {
+            const result = await getUser(authToken);
+            if (!alive || request !== friendRequest || authToken !== $token || userId !== $currentUser?.id) return;
+            if (isError(result) || result?.error) {
+                friendsError = result.message || result.error;
+            } else if (result?.user?.id !== userId || !Array.isArray(result.user.friends) ||
+                !result.user.friends.every(id => typeof id === 'string' && id)) {
+                friendsError = 'Invalid user response';
+            } else {
+                friendIds = result.user.friends;
+                friendsToken = authToken;
+                friendsUserId = userId;
+            }
+        } catch (e) {
+            if (alive && request === friendRequest && authToken === $token && userId === $currentUser?.id) friendsError = 'Network error';
+        } finally {
+            if (alive && request === friendRequest && authToken === $token && userId === $currentUser?.id) loadingFriends = false;
+        }
     }
 
     async function loadGroupMembers(groupId) {
@@ -91,9 +132,11 @@
         }
     }
 
+    onMount(() => { mounted = true; });
     onDestroy(() => {
         alive = false;
         memberRequest++;
+        friendRequest++;
         clearTimeout(successTimer);
     });
 
@@ -117,6 +160,10 @@
                 return;
             }
         } else {
+            if (!payerOptions.some(option => option.value === payerId)) {
+                expenseError = 'Please select a valid payer';
+                return;
+            }
             const participantNames = (expenseParticipants || '')
                 .split(',')
                 .map(s => s.trim())
@@ -275,6 +322,14 @@
                     </fieldset>
                 {/if}
             {:else}
+                {#if loadingFriends}
+                    <p role="status">Loading friends...</p>
+                {:else if friendsError}
+                    <div role="alert">
+                        <p class="error-message">Could not load friends: {friendsError}</p>
+                        <button type="button" class="btn btn-secondary" on:click={() => loadFriends($token, $currentUser?.id)}>Retry</button>
+                    </div>
+                {/if}
                 <div class="form-group">
                     <label for="expense-participants">Participants (comma separated usernames)</label>
                     <input

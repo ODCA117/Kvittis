@@ -2,17 +2,6 @@
 
 These are brief code-inspection notes, not runtime reproductions.
 
-## Payer selector shows users beyond friends
-
-- **Reported:** The payer selector exposes all users; it should show friends.
-- **Starting point:** With no group selected, `frontend/src/components/Dashboard.svelte:37`
-  uses the entire `allUsers` map. `frontend/src/App.svelte:93` fills that map
-  using an empty search, which returns all public users.
-- **Consider:** Keep the current user selectable, and retain group-member
-  options when a group is selected. Login's user object has an empty `friends`
-  list (`server/src/state.rs:827`); the authenticated get-user path loads the
-  actual friends (`server/src/state.rs:237`).
-
 ## Cannot add a group expense
 
 - **Reported:** Adding an expense fails when a group is selected; entering a
@@ -25,6 +14,12 @@ These are brief code-inspection notes, not runtime reproductions.
 - **Next check:** Reproduce with a selected payer and participant; note whether
   member loading fails, the button stays disabled, or the create request
   returns an error. The cause was not established by this quick inspection.
+
+## Expense participants can be non-friends
+
+- **Reported:** The comma-separated participant list accepts users who are not
+  friends. In the no-group expense flow, expenses should not be addable with
+  non-friend participants.
 
 ## Password hashes in server logs
 
